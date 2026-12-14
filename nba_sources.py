@@ -2,7 +2,9 @@
 
 import re
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timezone
+from threading import Lock
 
 TIMEOUT = 4
 # added this so a blocked NBA host doesn't delay every refresh while the backup feed is available.
@@ -59,8 +61,15 @@ def request(family, endpoint):
         raise Unavailable(f"NBA.com {family} feed is unavailable.") from error
 
 
+TEAM_ID_BY_CODE = {abbr: identity for identity, abbr in TEAM_IDS.items()}
+
+
 def team_ids():
     return TEAM_IDS
+
+
+def team_id_for_code(code):
+    return TEAM_ID_BY_CODE.get(code, "")
 
 
 def team_code(code):
@@ -82,14 +91,7 @@ def team(raw):
     name = " ".join(
         value for key in ("teamCity", "teamName") if (value := raw.get(key))
     )
-    standard_id = next(
-        (
-            identity
-            for identity, abbreviation in team_ids().items()
-            if abbreviation == code
-        ),
-        "",
-    )
+    standard_id = team_id_for_code(code)
     return {
         "id": standard_id or str(raw.get("teamId") or ""),
         "abbreviation": code,
@@ -202,12 +204,16 @@ def scoreboard(day):
 
 
 schedule_cache = {}
+_schedule_lock = Lock()
 
 
 def schedule(year):
-    stamp, saved = schedule_cache.get(year, (0, ()))
-    if saved and time.monotonic() - stamp < 120:
-        return saved
+    today = date.today()
+    ttl = 3600 if year < today.year + (today.month >= 10) else 120
+    with _schedule_lock:
+        stamp, saved = schedule_cache.get(year, (0, ()))
+        if saved and time.monotonic() - stamp < ttl:
+            return saved
 
     def load():
         from nba_api.stats.endpoints.scheduleleaguev2 import ScheduleLeagueV2
@@ -228,9 +234,10 @@ def schedule(year):
     if not games:
         raise Unavailable("NBA.com did not list games for this season.")
     result = tuple(sorted(games, key=lambda game: game["date"]))
-    if len(schedule_cache) >= 6:
-        schedule_cache.pop(next(iter(schedule_cache)))
-    schedule_cache[year] = (time.monotonic(), result)
+    with _schedule_lock:
+        if len(schedule_cache) >= 8:
+            schedule_cache.pop(next(iter(schedule_cache)))
+        schedule_cache[year] = (time.monotonic(), result)
     return result
 
 
@@ -367,7 +374,24 @@ def summary(game_id, plays=False):
 
         return BoxScore(game_id=game_id, timeout=TIMEOUT).get_dict()["game"]
 
-    game = request("live", load_box)
+    def load_plays():
+        from nba_api.live.nba.endpoints.playbyplay import PlayByPlay
+
+        return PlayByPlay(game_id=game_id, timeout=TIMEOUT).get_dict()["game"][
+            "actions"
+        ]
+
+    if plays:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            box_future = pool.submit(request, "live", load_box)
+            plays_future = pool.submit(request, "live", load_plays)
+            game = box_future.result()
+            raw_actions = None
+            if int(game["gameStatus"]) >= 2:
+                raw_actions = plays_future.result()
+    else:
+        game = request("live", load_box)
+        raw_actions = None
     match = event(game)
     groups = []
     team_groups = []
@@ -389,16 +413,8 @@ def summary(game_id, plays=False):
         if team_row:
             team_groups.append(team_row)
     actions = []
-    if plays and int(game["gameStatus"]) >= 2:
-
-        def load_plays():
-            from nba_api.live.nba.endpoints.playbyplay import PlayByPlay
-
-            return PlayByPlay(game_id=game_id, timeout=TIMEOUT).get_dict()["game"][
-                "actions"
-            ]
-
-        for action in request("live", load_plays):
+    if raw_actions:
+        for action in raw_actions:
             description = action.get("description") or ""
             assist_id = action.get("assistPersonId")
             assist = (

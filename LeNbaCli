@@ -6,6 +6,7 @@ import os
 import re
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
 from pathlib import Path
 from textwrap import wrap
@@ -380,9 +381,16 @@ def team_stats(args, write=print):
     name = " ".join(args.name)
     team_id = getattr(args, "entity_id", "")
     team = {"id": team_id, "displayName": name} if team_id else data.find_team(name)
-    payload = data.get_json(
-        f"{data.NBA}/teams/{team['id']}/statistics", season=year, seasontype=2
-    )
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        stats_future = pool.submit(
+            data.get_json,
+            f"{data.NBA}/teams/{team['id']}/statistics",
+            season=year,
+            seasontype=2,
+        )
+        record_future = pool.submit(data.team_record, team["id"], year)
+        payload = stats_future.result()
+        ref_record = record_future.result()
     requested = payload.get("requestedSeason", {})
     available = requested.get("year", payload.get("season", {}).get("year")) == year
     # did this so a missing season can't show the current team's record as historical stats.
@@ -390,9 +398,7 @@ def team_stats(args, write=print):
     heading(
         f"{team_name(profile)} · {data.season_label(year)} regular season", write=write
     )
-    record = data.team_record(team["id"], year) or (
-        profile.get("recordSummary") if available else None
-    )
+    record = ref_record or (profile.get("recordSummary") if available else None)
     if record:
         write(f"Record {record}\n")
     groups = (
@@ -539,34 +545,47 @@ def player_stats(args, write=print, profile=None):
     name = athlete["displayName"]
     heading(f"{name} · NBA player · ID {athlete_id}", write=write)
     averages = data.regular_averages(stats)
+    playoffs = data.playoff_averages(stats)
     labels = tuple(label for label, _ in PLAYER_COLUMNS)
 
-    def stat_cells(values):
-        by_label = dict(zip(averages.get("labels", []), values))
-        return tuple(by_label.get(label, data.MISSING) for label in labels)
+    def average_rows(category):
+        def stat_cells(values):
+            by_label = dict(zip(category.get("labels", []), values))
+            return tuple(by_label.get(label, data.MISSING) for label in labels)
 
-    rows = []
-    for entry in reversed(averages.get("statistics", [])):
-        year = entry["season"]["year"]
-        if args.season and year != args.season:
-            continue
-        team = stats.get("teams", {}).get(entry.get("teamSlug"), {})
-        rows.append(
-            (
-                data.season_label(year),
-                team.get("abbreviation", data.MISSING),
-                *stat_cells(entry["stats"]),
+        rows = []
+        for entry in reversed(category.get("statistics", [])):
+            year = entry["season"]["year"]
+            if args.season and year != args.season:
+                continue
+            team = stats.get("teams", {}).get(entry.get("teamSlug"), {})
+            rows.append(
+                (
+                    data.season_label(year),
+                    team.get("abbreviation", data.MISSING),
+                    *stat_cells(entry["stats"]),
+                )
             )
-        )
-    if args.season is None and averages.get("totals"):
-        rows.append(("Career", data.MISSING, *stat_cells(averages["totals"])))
-    write("")
+        if args.season is None and category.get("totals"):
+            rows.append(("Career", data.MISSING, *stat_cells(category["totals"])))
+        return rows
+
     scope = f" · {data.season_label(args.season)}" if args.season else ""
+    write("")
     heading(f"Regular season averages{scope}", write=write)
-    if rows:
-        table(("SEASON", "TEAM", *labels), rows, right=range(2, 12), write=write)
+    regular_rows = average_rows(averages)
+    if regular_rows:
+        table(("SEASON", "TEAM", *labels), regular_rows, right=range(2, 12), write=write)
     else:
         write("No regular-season stats available for this selection.")
+
+    write("")
+    heading(f"Playoff averages{scope}", write=write)
+    playoff_rows = average_rows(playoffs)
+    if playoff_rows:
+        table(("SEASON", "TEAM", *labels), playoff_rows, right=range(2, 12), write=write)
+    else:
+        write("No playoff stats available for this selection.")
 
     titles, roster_titles = data.player_championships(
         name, athlete.get("debutYear") or 0
@@ -628,9 +647,11 @@ def player_stats(args, write=print, profile=None):
         write("No NBA achievements found in the available records.")
 
 
-def boxscore(args, write=print, selectable=False):
-    summary, event = data.game_summary(
-        args.game_id, matchup=getattr(args, "matchup", None)
+def boxscore(args, write=print, selectable=False, summary_data=None):
+    summary, event = (
+        summary_data
+        if summary_data is not None
+        else data.game_summary(args.game_id, matchup=getattr(args, "matchup", None))
     )
     print_games(
         "NBA · Player stats" if selectable else "NBA · Box score",

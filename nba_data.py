@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from functools import lru_cache
 from pathlib import Path
+from threading import Lock
 from time import monotonic
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
@@ -30,7 +31,74 @@ class DataError(Exception):
     """A source or lookup could not provide the requested data."""
 
 
+_session = None
+_session_lock = Lock()
+
+
+def _http_session():
+    global _session
+    if _session is not None:
+        return _session
+    with _session_lock:
+        if _session is not None:
+            return _session
+        try:
+            import requests
+            from requests.adapters import HTTPAdapter
+
+            session = requests.Session()
+            adapter = HTTPAdapter(pool_connections=16, pool_maxsize=16)
+            session.mount("https://", adapter)
+            session.mount("http://", adapter)
+            session.headers.update(
+                {"Accept": "application/json", "User-Agent": "LeNbaCli/1.0"}
+            )
+            _session = session
+        except ImportError:
+            _session = False
+    return _session
+
+
+class _TTLCache:
+    def __init__(self, maxsize=32):
+        self.maxsize = maxsize
+        self._items = {}
+        self._lock = Lock()
+
+    def get(self, key, ttl):
+        now = monotonic()
+        with self._lock:
+            entry = self._items.get(key)
+            if entry is not None and now - entry[0] < ttl:
+                return entry[1]
+        return None
+
+    def set(self, key, value):
+        with self._lock:
+            if key not in self._items and len(self._items) >= self.maxsize:
+                del self._items[next(iter(self._items))]
+            self._items[key] = (monotonic(), value)
+
+
 def get_json(url, **params):
+    session = _http_session()
+    if session:
+        import requests
+
+        try:
+            response = session.get(url, params=params or None, timeout=15)
+            response.raise_for_status()
+            return response.json()
+        except requests.HTTPError as error:
+            code = error.response.status_code if error.response is not None else "?"
+            raise DataError(
+                f"ESPN returned HTTP {code}. Check the query or try again later."
+            ) from error
+        except requests.RequestException as error:
+            raise DataError(f"Could not reach ESPN ({error}).") from error
+        except ValueError as error:
+            raise DataError("ESPN returned unreadable data. Try again later.") from error
+
     if params:
         url += "?" + urlencode(params)
     request = Request(
@@ -147,7 +215,7 @@ def season_games(year):
                 f"Schedule unavailable for {calendar_year}-{number:02d}. {error}"
             ) from error
 
-    with ThreadPoolExecutor(max_workers=5) as pool:
+    with ThreadPoolExecutor(max_workers=10) as pool:
         events = {
             event["id"]: event
             for month in pool.map(load_month, months)
@@ -254,9 +322,24 @@ class RosterPlayer:
     profile_id: str
 
 
+_roster_cache = _TTLCache(maxsize=32)
+
+
 def team_roster(team_id, year, team_name=""):
     if not team_id:
         return ()
+    cache_key = (str(team_id), year)
+    ttl = 3600 if year and year < calendar_season_year() else 300
+    cached = _roster_cache.get(cache_key, ttl)
+    if cached is not None:
+        return cached
+    result = _load_team_roster(team_id, year, team_name)
+    if result:
+        _roster_cache.set(cache_key, result)
+    return result
+
+
+def _load_team_roster(team_id, year, team_name=""):
     if year:
         try:
             players = nba_sources.roster(team_id, year)
@@ -556,7 +639,7 @@ def playoff_rounds(events):
     return rounds
 
 
-def playoff_bracket(year, events, *, current=None):
+def playoff_bracket(year, events=None, *, current=None):
     # added this so completed seasons can use Basketball Reference's published series results.
     current = current or calendar_season_year()
     if year < current:
@@ -566,8 +649,10 @@ def playoff_bracket(year, events, *, current=None):
                 return series, "Basketball Reference"
         except basketball_records.Unavailable:
             pass
+    if callable(events):
+        events = events()
     matchups = {}
-    for game in events:
+    for game in events or ():
         if game.get("season", {}).get("type") != 3:
             continue
         competition = game["competitions"][0]
@@ -618,16 +703,15 @@ def playoff_bracket(year, events, *, current=None):
     return sorted(series), ""
 
 
-_reference_standings = {}
+_reference_standings = _TTLCache(maxsize=12)
 
 
 def reference_standings(year):
-    stamp, payload = _reference_standings.get(year, (0, None))
-    if payload is None or monotonic() - stamp >= 120:
+    ttl = 3600 if year < calendar_season_year() else 120
+    payload = _reference_standings.get(year, ttl)
+    if payload is None:
         payload = basketball_records.standings(year)
-        _reference_standings[year] = (monotonic(), payload)
-        if len(_reference_standings) > 6:
-            del _reference_standings[next(iter(_reference_standings))]
+        _reference_standings.set(year, payload)
     return payload
 
 
@@ -777,20 +861,48 @@ def player_profile(athlete_id):
             # added this so an award winner's profile can still open when Basketball Reference is unavailable.
             return player_profile(find_player(name))
     url = f"{COMMON}/athletes/{athlete_id}"
-    with ThreadPoolExecutor(max_workers=3) as pool:
-        profile, stats, bio = pool.map(get_json, (url, f"{url}/stats", f"{url}/bio"))
-    athlete = profile["athlete"]
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        profile_future = pool.submit(get_json, url)
+        stats_future = pool.submit(get_json, f"{url}/stats")
+        bio_future = pool.submit(get_json, f"{url}/bio")
+        post_future = pool.submit(get_json, f"{url}/stats", seasontype=3)
+        profile = profile_future.result()
+        athlete = profile["athlete"]
+        name = athlete["displayName"]
+        key = search_key(name)
+        # Start Basketball Reference as soon as the player name is known so it overlaps with ESPN stats/bio.
+        bref_future = pool.submit(basketball_records.player_page, name, key)
+        stats = stats_future.result()
+        bio = bio_future.result()
+        try:
+            post_stats = post_future.result()
+        except DataError:
+            post_stats = {}
+        slug = basketball_records.awards_index()["names"].get(key)
+        badges = ()
+        bref_result = None
+        try:
+            bref_result = bref_future.result()
+        except (basketball_records.Unavailable, KeyError, TypeError, ValueError):
+            pass
+    post_avg = regular_averages(post_stats)
+    if post_avg:
+        stats = {
+            **stats,
+            "teams": {**(post_stats.get("teams") or {}), **(stats.get("teams") or {})},
+            "categories": [
+                *(stats.get("categories") or ()),
+                {**post_avg, "name": "playoff_averages"},
+            ],
+        }
     awards = bio.get("awards", [])
-    name = athlete["displayName"]
-    key = search_key(name)
-    slug = basketball_records.awards_index()["names"].get(key)
-    badges = ()
-    try:
-        slug, page = basketball_records.player_page(name, key)
-        finals = {(year, winner) for year, winner, _ in finals_records()}
-        stats, badges = basketball_records.career_stats(page, stats, finals)
-    except (basketball_records.Unavailable, KeyError, TypeError, ValueError):
-        pass
+    if bref_result is not None:
+        try:
+            slug, page = bref_result
+            finals = {(year, winner) for year, winner, _ in finals_records()}
+            stats, badges = basketball_records.career_stats(page, stats, finals)
+        except (basketball_records.Unavailable, KeyError, TypeError, ValueError):
+            pass
     if slug:
         awards = basketball_records.awards_for(slug, awards, badges)
     return athlete, stats, awards
@@ -799,6 +911,17 @@ def player_profile(athlete_id):
 def regular_averages(stats):
     return next(
         (item for item in stats.get("categories", ()) if item["name"] == "averages"), {}
+    )
+
+
+def playoff_averages(stats):
+    return next(
+        (
+            item
+            for item in stats.get("categories", ())
+            if item["name"] == "playoff_averages"
+        ),
+        {},
     )
 
 

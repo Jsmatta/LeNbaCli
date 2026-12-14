@@ -2,9 +2,11 @@
 
 import json
 import re
+import time
 import unicodedata
 from functools import lru_cache
 from pathlib import Path
+from threading import Lock
 from urllib.error import URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
@@ -79,15 +81,71 @@ class Unavailable(Exception):
     """Basketball Reference could not supply the requested record."""
 
 
+_page_cache = {}
+_page_lock = Lock()
+_session = None
+_session_lock = Lock()
+PAGE_TTL = 300
+
+
+def _http_session():
+    global _session
+    if _session is not None:
+        return _session
+    with _session_lock:
+        if _session is not None:
+            return _session
+        try:
+            import requests
+            from requests.adapters import HTTPAdapter
+
+            session = requests.Session()
+            adapter = HTTPAdapter(pool_connections=8, pool_maxsize=8)
+            session.mount("https://", adapter)
+            session.mount("http://", adapter)
+            session.headers.update({"User-Agent": "LeNbaCli/1.0"})
+            _session = session
+        except ImportError:
+            _session = False
+    return _session
+
+
 def read_page(path):
     try:
         from lxml import html
+    except ImportError as error:
+        raise Unavailable(f"Basketball Reference could not load {path}.") from error
 
-        # added a timeout here because the scraper's public requests don't set one.
-        request = Request(BASE + path, headers={"User-Agent": "LeNbaCli/1.0"})
-        with urlopen(request, timeout=5) as response:
-            return html.fromstring(response.read())
-    except (ImportError, URLError, OSError, ValueError) as error:
+    now = time.monotonic()
+    with _page_lock:
+        entry = _page_cache.get(path)
+        if entry is not None and now - entry[0] < PAGE_TTL:
+            body = entry[1]
+        else:
+            body = None
+
+    if body is None:
+        session = _http_session()
+        try:
+            if session:
+                response = session.get(BASE + path, timeout=5)
+                response.raise_for_status()
+                body = response.content
+            else:
+                # added a timeout here because the scraper's public requests don't set one.
+                request = Request(BASE + path, headers={"User-Agent": "LeNbaCli/1.0"})
+                with urlopen(request, timeout=5) as response:
+                    body = response.read()
+        except Exception as error:
+            raise Unavailable(f"Basketball Reference could not load {path}.") from error
+        with _page_lock:
+            if len(_page_cache) >= 32:
+                _page_cache.pop(next(iter(_page_cache)))
+            _page_cache[path] = (time.monotonic(), body)
+
+    try:
+        return html.fromstring(body)
+    except ValueError as error:
         raise Unavailable(f"Basketball Reference could not load {path}.") from error
 
 
@@ -95,14 +153,7 @@ def franchise_id(code, name):
     if code == "BLB":
         return name
     standard = FRANCHISE_CODES.get(code, CURRENT_CODES.get(code, code))
-    return next(
-        (
-            identity
-            for identity, label in nba_sources.team_ids().items()
-            if label == standard
-        ),
-        name,
-    )
+    return nba_sources.team_id_for_code(standard) or name
 
 
 def playoff_round(label):
@@ -346,7 +397,6 @@ def season_end(row):
 
 def career_stats(root, existing, finals):
     teams = dict(existing.get("teams") or {})
-    regular = []
     post_titles = set()
     expected = None
     badges = [
@@ -358,39 +408,55 @@ def career_stats(root, existing, finals):
             expected = int(match[1] or 1)
             break
 
-    for row in root.xpath('//table[@id="per_game_stats"]/tbody/tr'):
-        year = season_end(row)
-        if not year or cell(row, "comp_name_abbr", "lg_id") != "NBA":
-            continue
-        code = cell(row, "team_name_abbr", "team_id")
-        link = row.xpath('./*[@data-stat="team_name_abbr" or @data-stat="team_id"]/a')
-        if link:
-            name = link[0].get("title") or link[0].text_content()
-            info = team(code, name)
-            # added this so Basketball Reference abbreviations can reuse the team names already shown in profiles.
-            same_team = next(
-                (
-                    value
-                    for value in teams.values()
-                    if str(value.get("id")) == info["id"]
-                ),
-                None,
+    def parse_table(table_id):
+        rows = []
+        for row in root.xpath(f'//table[@id="{table_id}"]/tbody/tr'):
+            year = season_end(row)
+            if (
+                not year
+                or cell(row, "comp_name_abbr", "lg_id") != "NBA"
+                or not cell(row, "games", "g")
+            ):
+                continue
+            code = cell(row, "team_name_abbr", "team_id")
+            link = row.xpath(
+                './*[@data-stat="team_name_abbr" or @data-stat="team_id"]/a'
             )
-            teams[code] = (
-                same_team
-                if same_team and same_team.get("abbreviation") == info["abbreviation"]
-                else {
-                    **info,
-                    "displayName": (
-                        name
-                        if name != code
-                        else (same_team or {}).get("displayName", code)
+            if link:
+                name = link[0].get("title") or link[0].text_content()
+                info = team(code, name)
+                # added this so Basketball Reference abbreviations can reuse the team names already shown in profiles.
+                same_team = next(
+                    (
+                        value
+                        for value in teams.values()
+                        if str(value.get("id")) == info["id"]
                     ),
-                }
+                    None,
+                )
+                teams[code] = (
+                    same_team
+                    if same_team
+                    and same_team.get("abbreviation") == info["abbreviation"]
+                    else {
+                        **info,
+                        "displayName": (
+                            name
+                            if name != code
+                            else (same_team or {}).get("displayName", code)
+                        ),
+                    }
+                )
+            rows.append(
+                {"season": {"year": year}, "teamSlug": code, "stats": stat_values(row)}
             )
-        regular.append(
-            {"season": {"year": year}, "teamSlug": code, "stats": stat_values(row)}
+        totals = root.xpath(
+            f'//table[@id="{table_id}"]/tfoot/tr[td[@data-stat="games"] or td[@data-stat="g"]]'
         )
+        return rows, stat_values(totals[0]) if totals else ()
+
+    regular, regular_totals = parse_table("per_game_stats")
+    playoffs, playoff_totals = parse_table("per_game_stats_post")
     for row in root.xpath('//table[@id="per_game_stats_post"]/tbody/tr'):
         year = season_end(row)
         code = cell(row, "team_name_abbr", "team_id")
@@ -398,19 +464,23 @@ def career_stats(root, existing, finals):
             post_titles.add(year)
     if not regular:
         raise Unavailable("Basketball Reference did not return NBA career rows.")
-    totals = root.xpath(
-        '//table[@id="per_game_stats"]/tfoot/tr[td[@data-stat="games"] or td[@data-stat="g"]]'
-    )
+    labels = [label for label, *_ in PROFILE_FIELDS]
     result = {
         **existing,
         "teams": teams,
         "categories": [
             {
                 "name": "averages",
-                "labels": [label for label, *_ in PROFILE_FIELDS],
+                "labels": labels,
                 "statistics": regular,
-                "totals": stat_values(totals[0]) if totals else (),
-            }
+                "totals": regular_totals,
+            },
+            {
+                "name": "playoff_averages",
+                "labels": labels,
+                "statistics": playoffs,
+                "totals": playoff_totals,
+            },
         ],
         "record_source": "Basketball Reference",
     }

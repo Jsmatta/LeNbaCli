@@ -10,7 +10,7 @@ from datetime import date, timedelta
 from itertools import groupby, islice, zip_longest
 from queue import Empty, Queue
 from textwrap import wrap
-from threading import Thread
+from threading import Lock, Thread
 from types import SimpleNamespace
 
 import nba_data as data
@@ -352,8 +352,10 @@ class Feed:
         self.game_row = game_row
         self.reports = reports
         self.stat_sources = stat_sources
-        self.last_player = None
+        self.players = {}
+        self.summaries = {}
         self.months = {}
+        self.months_lock = Lock()
         self.seasons = {}
         self.openers = {}
         self.current_year = None
@@ -401,6 +403,19 @@ class Feed:
                 year = current
             else:
                 year = year or current
+            if (
+                view.name == "bracket"
+                or (view.name == "season" and view.tab == "brackets")
+            ) and year < current:
+                series, source = data.playoff_bracket(
+                    year, lambda: self.season_events(year, force), current=current
+                )
+                return Page(
+                    year=year,
+                    series=series,
+                    source=source or self.game_source(self.season_events(year, False)),
+                    current_year=current,
+                )
             events = self.season_events(year, force)
             if year == current and (
                 view.tab in ("preseason", "playoffs") or view.name == "bracket"
@@ -503,7 +518,9 @@ class Feed:
         game = view.matchup
         matchup = (game.day, game.away_id, game.home_id) if game else None
         if view.name == "team_stats":
-            summary, event = data.game_summary(view.game_id, matchup=matchup)
+            summary, event = self.game_summary(
+                view.game_id, matchup=matchup, force=force
+            )
             game = self.game(event)
             _, _, rows = data.game_team_stats(summary, event)
             lines = [
@@ -536,8 +553,8 @@ class Feed:
                 source=event.get("source", "ESPN"),
             )
         if view.name == "plays":
-            summary, event = data.game_summary(
-                view.game_id, plays=True, matchup=matchup
+            summary, event = self.game_summary(
+                view.game_id, plays=True, matchup=matchup, force=force
             )
             game = self.game(event)
             return Page(
@@ -570,7 +587,12 @@ class Feed:
                         targets.append((len(lines), *target))
                     lines.append(part)
 
-            result = self.reports["box"](args, write=add_box_line, selectable=True)
+            summary_data = self.game_summary(
+                view.game_id, matchup=matchup, force=force
+            )
+            result = self.reports["box"](
+                args, write=add_box_line, selectable=True, summary_data=summary_data
+            )
             game = self.game(result)
             return Page(
                 lines=tuple(lines),
@@ -596,10 +618,30 @@ class Feed:
                 return data.calendar_season_year()
         return self.current_year
 
+    def game_summary(self, game_id, *, plays=False, matchup=None, force=False):
+        key = str(game_id)
+        if not force and key in self.summaries:
+            stamp, has_plays, summary, event = self.summaries[key]
+            if not plays or has_plays:
+                ttl = 15 if data.game_status(event)["state"] == "in" else 300
+                if time.monotonic() - stamp < ttl:
+                    return summary, event
+        summary, event = data.game_summary(game_id, plays=plays, matchup=matchup)
+        if key not in self.summaries and len(self.summaries) >= 12:
+            del self.summaries[next(iter(self.summaries))]
+        self.summaries[key] = (
+            time.monotonic(),
+            plays or bool(summary.get("plays")),
+            summary,
+            event,
+        )
+        return summary, event
+
     def season_events(self, year, force):
         # added this so History and the current-season playoffs can reuse their season data when opening a bracket.
         stamp, events = self.seasons.get(year, (0, ()))
-        if not events or force or time.monotonic() - stamp >= 120:
+        ttl = 3600 if year < data.calendar_season_year() else 120
+        if not events or force or time.monotonic() - stamp >= ttl:
             events = self.season_games(year, "season")
             self.seasons[year] = (time.monotonic(), events)
             if len(self.seasons) > 6:
@@ -636,10 +678,19 @@ class Feed:
                 for event in events
             )
         ]
-        for day in nearby:
+        def load_day(day):
             try:
-                payload = data.scoreboard(day)
+                return data.scoreboard(day)
             except data.DataError:
+                return None
+
+        if len(nearby) > 1:
+            with ThreadPoolExecutor(max_workers=len(nearby)) as pool:
+                payloads = list(pool.map(load_day, nearby))
+        else:
+            payloads = [load_day(day) for day in nearby]
+        for payload in payloads:
+            if not payload:
                 continue
             for event in payload["events"]:
                 key = data.matchup_key(event)
@@ -670,22 +721,23 @@ class Feed:
             min(date.max.toordinal(), focus.toordinal() + TIMELINE_DAYS)
         )
         # the two-week window can only cover one or two months.
-        keys = dict.fromkeys(((first.year, first.month), (last.year, last.month)))
+        keys = list(dict.fromkeys(((first.year, first.month), (last.year, last.month))))
+        include_live = first <= today <= last
+        live_days = (today - timedelta(days=1), today) if include_live else ()
         games = {}
         # added this so scrolling can reuse nearby dates without loading the whole season.
-        for key in keys:
-            events = self.month_events(key, force)
-            games.update((data.matchup_key(event), event) for event in events)
-
-        if first <= today <= last:
-            # did this so the daily feed supplies fresh scores, including games that ran past midnight.
-            yesterday = today - timedelta(days=1)
-            with ThreadPoolExecutor(max_workers=2) as pool:
-                for payload in pool.map(data.scoreboard, (yesterday, today)):
-                    # added this so the same matchup isn't shown twice when the feeds use different game IDs.
-                    games.update(
-                        (data.matchup_key(event), event) for event in payload["events"]
-                    )
+        with ThreadPoolExecutor(max_workers=max(1, len(keys) + len(live_days))) as pool:
+            month_futures = [pool.submit(self.month_events, key, force) for key in keys]
+            live_futures = [pool.submit(data.scoreboard, day) for day in live_days]
+            for future in month_futures:
+                events = future.result()
+                games.update((data.matchup_key(event), event) for event in events)
+            for future in live_futures:
+                payload = future.result()
+                # added this so the same matchup isn't shown twice when the feeds use different game IDs.
+                games.update(
+                    (data.matchup_key(event), event) for event in payload["events"]
+                )
                 leagues = payload.get("leagues") or ()
                 if leagues:
                     self.current_year = (leagues[0].get("season") or {}).get(
@@ -718,12 +770,15 @@ class Feed:
         )
 
     def month_events(self, key, force=False):
-        stamp, events = self.months.get(key, (0, ()))
-        if force or time.monotonic() - stamp >= 120 or key not in self.months:
-            events = data.month_games(*key)
-            self.months[key] = (time.monotonic(), events)
-            if len(self.months) > 8:
+        with self.months_lock:
+            cached = self.months.get(key)
+        if not force and cached is not None and time.monotonic() - cached[0] < 120:
+            return cached[1]
+        events = data.month_games(*key)
+        with self.months_lock:
+            if key not in self.months and len(self.months) >= 8:
                 del self.months[next(iter(self.months))]
+            self.months[key] = (time.monotonic(), events)
         return events
 
     def opening_markers(self, year, last_day, force):
@@ -761,20 +816,24 @@ class Feed:
     def load_player(self, view, args, force):
         key = view.entity_id or view.query
         # added this because ESPN sends every season together, so switching the year can reuse that profile.
-        if (
-            force
-            or self.last_player is None
-            or self.last_player[0] != key
-            or time.monotonic() >= self.last_player[1]
-        ):
+        cached = self.players.get(key)
+        if force or cached is None or time.monotonic() >= cached[0]:
             athlete_id = view.entity_id or data.find_player(view.query)
             profile = data.player_profile(athlete_id)
-            self.last_player = (key, time.monotonic() + 120, athlete_id, profile)
-        _, _, args.entity_id, profile = self.last_player
+            if key not in self.players and len(self.players) >= 12:
+                del self.players[next(iter(self.players))]
+            cached = (time.monotonic() + 300, athlete_id, profile)
+            self.players[key] = cached
+        _, args.entity_id, profile = cached
         averages = data.regular_averages(profile[1])
+        playoffs = data.playoff_averages(profile[1])
         years = tuple(
             sorted(
-                {entry["season"]["year"] for entry in averages.get("statistics", ())},
+                {
+                    entry["season"]["year"]
+                    for category in (averages, playoffs)
+                    for entry in category.get("statistics", ())
+                },
                 reverse=True,
             )
         )
