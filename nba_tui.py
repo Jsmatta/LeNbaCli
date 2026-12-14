@@ -1,7 +1,6 @@
 """Keyboard-driven NBA dashboard for a terminal."""
 
 import curses
-import json
 import os
 import re
 import time
@@ -9,7 +8,6 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from datetime import date, timedelta
 from itertools import groupby, islice, zip_longest
-from pathlib import Path
 from queue import Empty, Queue
 from textwrap import wrap
 from threading import Thread
@@ -17,6 +15,7 @@ from types import SimpleNamespace
 
 import nba_data as data
 import basketball_records
+import nba_sources
 
 VIEWS = {
     "1": ("games", "Games"),
@@ -61,6 +60,72 @@ LIVE = 5
 DIM = 6
 SILVER = 7
 PURPLE = 8
+
+TEAM_INITIALS = {
+    "ATL": "AH",
+    "BOS": "BC",
+    "BKN": "BN",
+    "CHA": "CH",
+    "CHI": "CB",
+    "CLE": "CC",
+    "DAL": "DM",
+    "DEN": "DN",
+    "DET": "DP",
+    "GS": "GW",
+    "HOU": "HR",
+    "IND": "IP",
+    "LAC": "LC",
+    "LAL": "LL",
+    "MEM": "MG",
+    "MIA": "MH",
+    "MIL": "MB",
+    "MIN": "MT",
+    "NO": "NP",
+    "NY": "NK",
+    "OKC": "OT",
+    "ORL": "OM",
+    "PHI": "PS",
+    "PHX": "PH",
+    "POR": "PT",
+    "SA": "SS",
+    "SAC": "SK",
+    "TOR": "TR",
+    "UTAH": "UJ",
+    "WSH": "WW",
+}
+TEAM_COLORS = {
+    "ATL": (196, 220),
+    "BOS": (28, 255),
+    "BKN": (255, 245),
+    "CHA": (30, 54),
+    "CHI": (196, 255),
+    "CLE": (95, 220),
+    "DAL": (24, 250),
+    "DEN": (17, 220),
+    "DET": (25, 196),
+    "GS": (25, 220),
+    "HOU": (160, 255),
+    "IND": (17, 220),
+    "LAC": (196, 25),
+    "LAL": (54, 220),
+    "MEM": (17, 67),
+    "MIA": (124, 214),
+    "MIL": (22, 230),
+    "MIN": (24, 112),
+    "NO": (17, 220),
+    "NY": (32, 208),
+    "OKC": (32, 202),
+    "ORL": (32, 255),
+    "PHI": (32, 196),
+    "PHX": (54, 208),
+    "POR": (160, 255),
+    "SA": (250, 238),
+    "SAC": (54, 250),
+    "TOR": (161, 238),
+    "UTAH": (54, 220),
+    "WSH": (17, 160),
+}
+TEAM_INITIAL_WIDTH = 6
 
 PLAYOFF_ROUNDS = {
     1: "First Round",
@@ -786,14 +851,7 @@ class Screen:
     def __init__(self, window):
         self.window = window
         self.colors = curses.has_colors() and "NO_COLOR" not in os.environ
-        self.logo_data = {}
-        self.logo_pairs = {}
-        logo_file = Path(__file__).with_name("team_logos.json")
-        try:
-            with logo_file.open(encoding="utf-8") as source:
-                self.logo_data = json.load(source)
-        except (OSError, ValueError):
-            pass
+        self.team_pairs = {}
         if self.colors:
             curses.start_color()
             try:
@@ -810,50 +868,42 @@ class Screen:
         for index, foreground in enumerate(palette, 1):
             curses.init_pair(index, foreground, -1)
 
-    def logo_pair(self, xterm_color):
+    def team_pair(self, xterm_color):
         if not self.colors or curses.COLORS < 256 or not xterm_color:
             return TEXT
-        pair = self.logo_pairs.get(xterm_color)
+        pair = self.team_pairs.get(xterm_color)
         if pair is None:
-            next_id = PURPLE + 1 + len(self.logo_pairs)
+            next_id = PURPLE + 1 + len(self.team_pairs)
             if next_id >= curses.COLOR_PAIRS:
                 return TEXT
             try:
                 curses.init_pair(next_id, xterm_color, -1)
             except curses.error:
                 return TEXT
-            pair = self.logo_pairs[xterm_color] = next_id
+            pair = self.team_pairs[xterm_color] = next_id
         return pair
 
-    def logo_code(self, code, team_id=None):
-        logos = self.logo_data.get("logos", {})
+    def team_code(self, code, team_id=None):
         code = (code or "").upper()
-        if code in logos:
+        if code in TEAM_INITIALS:
             return code
-        # added this so an old abbreviation can still show the franchise's bundled logo.
-        return self.logo_data.get("team_ids", {}).get(str(team_id), "")
+        return nba_sources.team_ids().get(str(team_id), "")
 
-    def draw_logo(self, y, x, code, size=13):
-        entry = self.logo_data.get("logos", {}).get(code)
-        if not entry:
+    def draw_team_initials(self, y, x, code):
+        initials = TEAM_INITIALS.get(code)
+        colors = TEAM_COLORS.get(code)
+        if not initials or not colors:
             return
-        chars = entry["chars"]
-        colors = entry["colors"]
-        src_h, src_w = len(chars), len(chars[0])
-        dst_w = max(1, size)
-        dst_h = max(1, round(dst_w * src_h / src_w))
-        for row_i in range(dst_h):
-            sy = row_i * (src_h - 1) // max(1, dst_h - 1) if dst_h > 1 else src_h // 2
-            for col_i in range(dst_w):
-                sx = (
-                    col_i * (src_w - 1) // max(1, dst_w - 1)
-                    if dst_w > 1
-                    else src_w // 2
+        for index, initial in enumerate(initials):
+            glyph = BIG_FONT[initial]
+            for row_i, row in enumerate(glyph):
+                self.put(
+                    y + row_i,
+                    x + index * 3,
+                    row,
+                    self.team_pair(colors[index]),
+                    True,
                 )
-                ch = chars[sy][sx]
-                if ch == " ":
-                    continue
-                self.put(y + row_i, x + col_i, ch, self.logo_pair(colors[sy][sx]))
 
     def put(self, y, x, text, tone=TEXT, bold=False, width=None):
         if y < 0 or y >= self.height or x >= self.width - 1:
@@ -1851,26 +1901,27 @@ class Dashboard:
             self.season_hits[f"tab:{tab}"] = (y, pos, min(end, pos + len(button)))
             pos += len(button) + gap
 
-    def header_logo_size(self, room, width):
+    def header_team_mark_size(self, room, width):
         if room >= 24 and width >= 66:
             return 16
         if room >= 18 and width >= 55:
             return 13
         if room >= 10 and width >= 40:
             return 9
-        return 5
+        return TEAM_INITIAL_WIDTH
 
     def draw_match_header(self, y, x, width, room, game):
         ui = self.screen
-        away = ui.logo_code(game.away_code, game.away_id)
-        home = ui.logo_code(game.home_code, game.home_id)
-        size = self.header_logo_size(room, width)
+        away = ui.team_code(game.away_code, game.away_id)
+        home = ui.team_code(game.home_code, game.home_id)
+        size = self.header_team_mark_size(room, width)
         margin = size + 1 if away or home else 0
         text_width = width - 2 * margin
-        height = max(2, round(size * 13 / 24)) if margin else 2
+        height = max(3, round(size * 13 / 24)) if margin else 2
         text_y = y + (height - 2) // 2
-        ui.draw_logo(y, x, away, size)
-        ui.draw_logo(y, x + width - size, home, size)
+        offset = max(0, (size - TEAM_INITIAL_WIDTH) // 2)
+        ui.draw_team_initials(y, x + offset, away)
+        ui.draw_team_initials(y, x + width - margin + offset, home)
         title = f"{game.away_code} @ {game.home_code}"
         if len(game.away) + len(game.home) + 3 <= text_width:
             title = f"{game.away} @ {game.home}"
@@ -1898,17 +1949,18 @@ class Dashboard:
 
     def draw_profile_header(self, y, x, width, room):
         ui, page = self.screen, self.page
-        size = self.header_logo_size(room, width)
+        size = self.header_team_mark_size(room, width)
         teams = page.profile_teams
-        logos = [
-            ui.logo_code(team.get("abbreviation"), team.get("id")) for team in teams
+        team_codes = [
+            ui.team_code(team.get("abbreviation"), team.get("id")) for team in teams
         ]
-        logos = [code for code in logos if code]
-        # added this so traded players can show several logos while keeping room for the team names.
-        logos = logos[: max(1, (width - 20) // (size + 1))]
-        for index, code in enumerate(logos):
-            ui.draw_logo(y, x + index * (size + 1), code, size)
-        margin = len(logos) * (size + 1)
+        team_codes = [code for code in team_codes if code]
+        # Keep room for the team names when a traded player has several teams.
+        team_codes = team_codes[: max(1, (width - 20) // (size + 1))]
+        offset = max(0, (size - TEAM_INITIAL_WIDTH) // 2)
+        for index, code in enumerate(team_codes):
+            ui.draw_team_initials(y, x + index * (size + 1) + offset, code)
+        margin = len(team_codes) * (size + 1)
         if self.view.name == "player":
             names = " / ".join(
                 team.get("displayName") or team.get("abbreviation") or ""
@@ -1925,7 +1977,7 @@ class Dashboard:
                 subtitle = names if len(names) <= width - margin else codes
         else:
             subtitle = f"{data.season_label(page.year)} regular season"
-        height = max(2, round(size * 13 / 24)) if logos else 2
+        height = max(3, round(size * 13 / 24)) if team_codes else 2
         text_y = y + (height - 2) // 2
         name_room = width - margin
         if self.view.name == "player":
@@ -2366,12 +2418,9 @@ class Dashboard:
                 game.playoff_round == 4,
                 width=content,
             )
-        logos = ui.logo_data.get("logos", {})
-        if (
-            game.state == "pre"
-            and height >= 15
-            and (game.away_code in logos or game.home_code in logos)
-        ):
+        away_code = ui.team_code(game.away_code, game.away_id)
+        home_code = ui.team_code(game.home_code, game.home_id)
+        if game.state == "pre" and height >= 15 and (away_code or home_code):
             ui.put(
                 y + 2,
                 left,
@@ -2380,27 +2429,42 @@ class Dashboard:
                 True,
                 width=content,
             )
-            for offset, code in ((0, game.away_code), (15, game.home_code)):
-                ui.draw_logo(y + 4, left + offset, code)
+            for offset, code in ((0, away_code), (15, home_code)):
+                ui.draw_team_initials(
+                    y + 4, left + offset + (13 - TEAM_INITIAL_WIDTH) // 2, code
+                )
                 ui.put(y + 11, left + offset, f"{code:^13}", TEXT, True, width=13)
             ui.put(y + 13, left, game.venue, DIM, width=content)
             return
+        side_margin = TEAM_INITIAL_WIDTH + 2
+        show_side_initials = bool(
+            height >= 15
+            and content >= 2 * side_margin + 12
+            and (away_code or home_code)
+        )
+        detail_x = left + side_margin if show_side_initials else left + 2
+        detail_width = content - 2 * side_margin if show_side_initials else content - 4
+        if show_side_initials:
+            ui.draw_team_initials(y + 4, left + 1, away_code)
+            ui.draw_team_initials(
+                y + 4, left + content - TEAM_INITIAL_WIDTH - 1, home_code
+            )
         ui.put(
             y + 3,
-            left + 2,
+            detail_x,
             game.status,
             LIVE if game.state == "in" else ACCENT,
             True,
-            width=content - 4,
+            width=detail_width,
         )
         if height > 8:
             ui.put(
                 y + 5,
-                left + 2,
+                detail_x,
                 f"{game.away_code}  {game.score}  {game.home_code}",
                 TEXT,
                 True,
-                width=content - 4,
+                width=detail_width,
             )
             ui.put(y + 7, left + 2, game.day, TEXT, width=content - 4)
         if height > 13:

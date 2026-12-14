@@ -14,7 +14,7 @@ python3 -m venv .venv
 
 The default command opens a full-screen dashboard on today's NBA games. The Games timeline and active box scores refresh every 30 seconds while viewing the current slate. Active play-by-play refreshes every 10 seconds. Use `./LeNbaCli tui --refresh 15` to change the dashboard interval. Play-by-play uses the shorter of that interval and 10 seconds.
 
-The dashboard inherits your terminal's background and its transparency setting. The theme adds color to text, borders, and logo glyphs.
+The dashboard inherits your terminal's background and its transparency setting. The theme adds color to text, borders, and team initials.
 
 The Games timeline groups matchups by their Eastern Time date. Scroll up for past games and scores, or down for upcoming games. Use `[` / `]` to move one calendar day, `d` to enter a date, or `a` to jump to today. Press `l` or click **Live only** to toggle games in progress. Use `p` or **Playoffs** for the current season's playoff games, and `b` or **Bracket** for its bracket.
 
@@ -47,7 +47,7 @@ On a player profile, press `y` or click **Year** to switch seasons. **This seaso
 | `r`                          | Refresh the current view                                                                                                 |
 | `q`                          | Quit                                                                                                                     |
 
-Match headers show both team logos in a 256-color terminal. Team profiles show the franchise logo, and player profiles show the teams from the selected season or the current or latest recorded team on the career view. Logos use bundled franchise artwork and scale to fit. Team names and abbreviations are available in monochrome.
+Match and profile headers show each team's bold, two-letter initials in its brand colors in a 256-color terminal. Player profiles show the teams from the selected season or the current or latest recorded team on the career view. Team names and abbreviations remain available in monochrome.
 
 ## One-shot commands
 
@@ -66,7 +66,7 @@ Use the commands below for plain output. A bare invocation also prints today's g
 | `./LeNbaCli team LAL --season 2025-26`                 | Lakers scoring, rebounding, shooting, and other team averages                    |
 | `./LeNbaCli player "Michael Jordan"`                   | Season-by-season averages, career averages, championships, and individual honors |
 | `./LeNbaCli leaders --stat reb --min-games 40`         | Players ranked by rebounds per game with at least 40 games played                |
-| `./LeNbaCli box 401810433`                             | Individual player stats for one game                                             |
+| `./LeNbaCli box 401810433`                             | Individual player stats for one game                                             |Í
 | `./LeNbaCli plays 401810844 --limit 10`                | The ten most recent plays for one game                                           |
 
 A season can be entered as `2025-26` or its ending year, `2026`. Add `--team` to a scoreboard or season command to follow one franchise. Player searches also accept an ESPN player ID, and `player --season` narrows the stats table while showing career honors. Individual honors include DPOY, MVP, Finals MVP, Rookie of the Year, and All-NBA selections when available.
@@ -75,4 +75,4 @@ A season can be entered as `2025-26` or its ending year, `2026`. Add `--team` to
 
 - **NBA.com** is the preferred source for today's scoreboard, supported season schedules, box scores, play-by-play, and rosters. [nba_api](https://github.com/swar/nba_api)
 - **Basketball Reference** supplies standings, player career records and award history, franchise Finals records, and completed playoff brackets. The bundled awards and Finals snapshots run through 2025–26. [Basketball Reference Web Scraper](https://github.com/jaebradley/basketball_reference_web_scraper) · [Playoff history](https://www.basketball-reference.com/playoffs/) · [Award history](https://www.basketball-reference.com/awards/)
-- **ESPN** supplies backup game feeds, player and team lookups, league leaderboards, some stats and honors, and bundled team logos. Historical player championship years from Basketball Reference are used when its playoff history agrees with its title count. The existing championship index fills gaps. [ESPN NBA](https://www.espn.com/nba/) · [Backup championship index](https://sportsringcount.com/most-rings-in-nba-history/)
+- **ESPN** supplies backup game feeds, player and team lookups, league leaderboards, and some stats and honors. Historical player championship years from Basketball Reference are used when its playoff history agrees with its title count. The existing championship index fills gaps. [ESPN NBA](https://www.espn.com/nba/) · [Backup championship index](https://sportsringcount.com/most-rings-in-nba-history/)

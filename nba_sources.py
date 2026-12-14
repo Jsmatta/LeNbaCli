@@ -1,15 +1,44 @@
 """Adapters from nba_api responses to the scoreboard and box-score rows used by LeNbaCli."""
 
-import json
 import re
 import time
 from datetime import date, datetime, timezone
-from functools import lru_cache
-from pathlib import Path
 
 TIMEOUT = 4
 # added this so a blocked NBA host doesn't delay every refresh while the backup feed is available.
 retry_after = {}
+TEAM_IDS = {
+    "1": "ATL",
+    "10": "HOU",
+    "11": "IND",
+    "12": "LAC",
+    "13": "LAL",
+    "14": "MIA",
+    "15": "MIL",
+    "16": "MIN",
+    "17": "BKN",
+    "18": "NY",
+    "19": "ORL",
+    "2": "BOS",
+    "20": "PHI",
+    "21": "PHX",
+    "22": "POR",
+    "23": "SAC",
+    "24": "SA",
+    "25": "OKC",
+    "26": "UTAH",
+    "27": "WSH",
+    "28": "TOR",
+    "29": "MEM",
+    "3": "NO",
+    "30": "CHA",
+    "4": "CHI",
+    "5": "CLE",
+    "6": "DAL",
+    "7": "DEN",
+    "8": "DET",
+    "9": "GS",
+}
 
 
 class Unavailable(Exception):
@@ -30,11 +59,8 @@ def request(family, endpoint):
         raise Unavailable(f"NBA.com {family} feed is unavailable.") from error
 
 
-@lru_cache(maxsize=1)
 def team_ids():
-    return json.loads(
-        Path(__file__).with_name("team_logos.json").read_text(encoding="utf-8")
-    )["team_ids"]
+    return TEAM_IDS
 
 
 def team_code(code):
