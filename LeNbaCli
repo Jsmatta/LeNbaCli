@@ -920,8 +920,9 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
-    # added this so ./LeNbaCli can use its installed data clients without needing manual activation each time.
-    python = Path(__file__).resolve().with_name(".venv") / "bin" / "python"
-    if sys.prefix == sys.base_prefix and python.is_file():
-        os.execv(str(python), [str(python), *sys.argv])
+    # added this so source runs can use .venv while the executable uses its bundled Python.
+    if not getattr(sys, "frozen", False) and sys.prefix == sys.base_prefix:
+        python = Path(__file__).resolve().with_name(".venv") / "bin" / "python"
+        if python.is_file():
+            os.execv(str(python), [str(python), *sys.argv])
     sys.exit(main())

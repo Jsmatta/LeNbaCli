@@ -1,10 +1,18 @@
 # LeNbaCli
 
-NBA scores, schedules, and stats from the terminal. Requires Python 3.10 or newer, system timezone data, and an internet connection. No API key is required.
+NBA scores, schedules, and stats from the terminal. Live data requires an internet connection. No API key is required.
 
 ## Run it
 
-From this directory:
+Run the standalone macOS executable from Terminal with `./dist/LeNbaCli`. It includes Python, the data clients, and the historical records. The build targets the architecture of the Python used to create it.
+
+With Python 3.13 and `make` installed, run this command from the project folder to build or update `dist/LeNbaCli`.
+
+```sh
+make build
+```
+
+To run from source, use Python 3.10 or newer and system timezone data. From this directory, run the following commands.
 
 ```sh
 python3 -m venv .venv
