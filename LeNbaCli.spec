@@ -1,6 +1,7 @@
 # added this so the one-file build can load the historical records alongside the Python modules.
 analysis = Analysis(
-    ["LeNbaCli"],
+    # use the renamed source file as the entry point
+    ["LeNbaCli.py"],
     datas=[
         ("bref_awards.json", "."),
         ("championships.json", "."),

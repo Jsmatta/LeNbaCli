@@ -17,10 +17,10 @@ To run from source, use Python 3.10 or newer and system timezone data. From this
 ```sh
 python3 -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt
-./LeNbaCli
+./LeNbaCli.py
 ```
 
-The default command opens a full-screen dashboard on today's NBA games. The Games timeline and active box scores refresh every 30 seconds while viewing the current slate. Active play-by-play refreshes every 10 seconds. Use `./LeNbaCli tui --refresh 15` to change the dashboard interval. Play-by-play uses the shorter of that interval and 10 seconds.
+The default command opens a full-screen dashboard on today's NBA games. The Games timeline and active box scores refresh every 30 seconds while viewing the current slate. Active play-by-play refreshes every 10 seconds. Use `./dist/LeNbaCli tui --refresh 15` to change the dashboard interval. Play-by-play uses the shorter of that interval and 10 seconds.
 
 The dashboard inherits your terminal's background and its transparency setting. The theme adds color to text, borders, and team initials.
 
@@ -63,19 +63,19 @@ Use the commands below for plain output. A bare invocation also prints today's g
 
 | Command                                                | What it shows                                                                    |
 | ------------------------------------------------------ | -------------------------------------------------------------------------------- |
-| `./LeNbaCli today --date 2026-01-15`                   | Scores and start times for a specific day                                        |
-| `./LeNbaCli live --watch`                              | Live scores and game clocks, refreshed every 30 seconds                          |
-| `./LeNbaCli season --season 2025-26`                   | The selected season's games with preseason hidden                                |
-| `./LeNbaCli season --season 2025-26 --phase preseason` | Only preseason games                                                             |
-| `./LeNbaCli schedule --team BOS --limit 10`            | The next ten scheduled Celtics games                                             |
-| `./LeNbaCli schedule --date 2026-01-15`                | The entire January 15 slate, including final scores                              |
-| `./LeNbaCli results --season 2025-26 --phase playoffs` | Completed playoff games, newest first                                            |
-| `./LeNbaCli teams --conference west`                   | Western Conference standings, records, points for and against, and streaks       |
-| `./LeNbaCli team LAL --season 2025-26`                 | Lakers scoring, rebounding, shooting, and other team averages                    |
-| `./LeNbaCli player "Michael Jordan"`                   | Season-by-season averages, career averages, championships, and individual honors |
-| `./LeNbaCli leaders --stat reb --min-games 40`         | Players ranked by rebounds per game with at least 40 games played                |
-| `./LeNbaCli box 401810433`                             | Individual player stats for one game                                             |Í
-| `./LeNbaCli plays 401810844 --limit 10`                | The ten most recent plays for one game                                           |
+| `./dist/LeNbaCli today --date 2026-01-15`                   | Scores and start times for a specific day                                        |
+| `./dist/LeNbaCli live --watch`                              | Live scores and game clocks, refreshed every 30 seconds                          |
+| `./dist/LeNbaCli season --season 2025-26`                   | The selected season's games with preseason hidden                                |
+| `./dist/LeNbaCli season --season 2025-26 --phase preseason` | Only preseason games                                                             |
+| `./dist/LeNbaCli schedule --team BOS --limit 10`            | The next ten scheduled Celtics games                                             |
+| `./dist/LeNbaCli schedule --date 2026-01-15`                | The entire January 15 slate, including final scores                              |
+| `./dist/LeNbaCli results --season 2025-26 --phase playoffs` | Completed playoff games, newest first                                            |
+| `./dist/LeNbaCli teams --conference west`                   | Western Conference standings, records, points for and against, and streaks       |
+| `./dist/LeNbaCli team LAL --season 2025-26`                 | Lakers scoring, rebounding, shooting, and other team averages                    |
+| `./dist/LeNbaCli player "Michael Jordan"`                   | Season-by-season averages, career averages, championships, and individual honors |
+| `./dist/LeNbaCli leaders --stat reb --min-games 40`         | Players ranked by rebounds per game with at least 40 games played                |
+| `./dist/LeNbaCli box 401810433`                             | Individual player stats for one game                                             |Í
+| `./dist/LeNbaCli plays 401810844 --limit 10`                | The ten most recent plays for one game                                           |
 
 A season can be entered as `2025-26` or its ending year, `2026`. Add `--team` to a scoreboard or season command to follow one franchise. Player searches also accept an ESPN player ID, and `player --season` narrows the stats table while showing career honors. Individual honors include DPOY, MVP, Finals MVP, Rookie of the Year, and All-NBA selections when available.
 
