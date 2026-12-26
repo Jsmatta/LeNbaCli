@@ -742,6 +742,8 @@ def stat_map(stats):
     return {stat["name"]: stat["displayValue"] for stat in stats}
 
 
+# added this because nearby games and stat tables repeat the same team and player names.
+@lru_cache(maxsize=4096)
 def search_key(name):
     # did this so name searches work with or without accents and punctuation.
     folded = unicodedata.normalize("NFKD", name.casefold())
@@ -765,8 +767,8 @@ def matches_filter(query, *values):
         return True
     # added this so familiar team codes work in both lookup and filters.
     alias = TEAM_ALIASES.get(key, key)
-    fields = [search_key(str(field)) for field in values if field]
-    return alias in fields or any(key in value for value in fields)
+    fields = (search_key(str(field)) for field in values if field)
+    return any(alias == field or key in field for field in fields)
 
 
 @lru_cache(maxsize=1)

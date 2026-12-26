@@ -25,7 +25,9 @@ PLAYER_COLUMNS = (
     ("3P%", "threePointFieldGoalPct"),
     ("FT%", "freeThrowPct"),
 )
-LEADER_STATS = {label.lower(): key for label, key in PLAYER_COLUMNS[1:]}
+# added this so player sorting and leader filters share the same stat lookup.
+PLAYER_STATS = {label.lower(): key for label, key in PLAYER_COLUMNS}
+LEADER_STATS = {label: PLAYER_STATS[label] for label in PLAYER_STATS if label != "gp"}
 TEAM_COLUMNS = (
     ("W", "wins", "Wins", True),
     ("L", "losses", "Losses", False),
@@ -459,7 +461,7 @@ def leaders(args, write=print, payload=None, selectable=False):
         category["name"]: category["names"] for category in payload["categories"]
     }
     sort = args.stat
-    sort_stat = {label.lower(): key for label, key in PLAYER_COLUMNS}.get(sort)
+    sort_stat = PLAYER_STATS.get(sort)
     query = getattr(args, "filter", "")
     descending = getattr(args, "descending", True)
     include_missing = getattr(args, "include_missing", False)
